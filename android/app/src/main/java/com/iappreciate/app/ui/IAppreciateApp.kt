@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -86,12 +88,13 @@ fun IAppreciateApp(contentResolver: ContentResolver) {
     var blocks by remember { mutableStateOf<List<BlockDto>>(emptyList()) }
     var history by remember { mutableStateOf(TokenHistoryResponse(emptyList(), emptyList())) }
 
-    fun runApi(action: suspend () -> Unit) {
+    fun runApi(progressMessage: String, action: suspend () -> Unit) {
+        notice = progressMessage
         scope.launch {
             try {
                 action()
             } catch (error: HttpException) {
-                notice = error.response()?.errorBody()?.string() ?: "Request failed: ${error.code()}"
+                notice = readableHttpError(error)
             } catch (error: Exception) {
                 notice = error.message ?: "Something went wrong"
             }
@@ -102,7 +105,7 @@ fun IAppreciateApp(contentResolver: ContentResolver) {
         AuthScreen(
             notice = notice,
             onRegister = { username, email, password, phone ->
-                runApi {
+                runApi("Creating account...") {
                     val result = repository.register(username, email, password, phone)
                     repository.registerDevDevice(result.devUserId)
                     auth = result
@@ -110,7 +113,7 @@ fun IAppreciateApp(contentResolver: ContentResolver) {
                 }
             },
             onLogin = { identifier, password ->
-                runApi {
+                runApi("Signing in...") {
                     val result = repository.login(identifier, password)
                     repository.registerDevDevice(result.devUserId)
                     auth = result
@@ -118,12 +121,13 @@ fun IAppreciateApp(contentResolver: ContentResolver) {
                 }
             },
             onGoogleToken = { idToken, phone, username ->
-                runApi {
+                runApi("Checking Google token...") {
                     val result = repository.googleLogin(idToken, phone.ifBlank { null }, username.ifBlank { null })
                     auth = result
                     notice = "Google sign-in completed for ${result.user.username}."
                 }
-            }
+            },
+            onMessage = { notice = it }
         )
         return
     }
@@ -172,20 +176,20 @@ fun IAppreciateApp(contentResolver: ContentResolver) {
                     notice = notice,
                     contentResolver = contentResolver,
                     onSync = { phoneContacts ->
-                        runApi {
+                        runApi("Syncing contacts...") {
                             contacts = repository.syncContacts(currentAuth.devUserId, phoneContacts)
                             notice = "Synced ${contacts.size} contacts."
                         }
                     },
                     onLoad = {
-                        runApi {
+                        runApi("Loading contacts...") {
                             contacts = repository.contacts(currentAuth.devUserId)
                             notice = "Loaded contacts."
                         }
                     },
                     onSend = { contact, message ->
                         contact.matchedUser?.let { matchedUser ->
-                            runApi {
+                            runApi("Sending today's token...") {
                                 repository.sendToken(currentAuth.devUserId, matchedUser.id, message)
                                 notice = "Today's token was sent to ${contact.displayName}."
                                 history = repository.history(currentAuth.devUserId)
@@ -197,7 +201,7 @@ fun IAppreciateApp(contentResolver: ContentResolver) {
                     },
                     onBlock = { contact ->
                         contact.matchedUser?.let { matchedUser ->
-                            runApi {
+                            runApi("Blocking ${contact.displayName}...") {
                                 repository.blockUser(currentAuth.devUserId, matchedUser.id)
                                 notice = "${contact.displayName} is blocked."
                                 blocks = repository.blocks(currentAuth.devUserId)
@@ -208,7 +212,7 @@ fun IAppreciateApp(contentResolver: ContentResolver) {
                 Screen.History -> HistoryScreen(
                     history = history,
                     onRefresh = {
-                        runApi {
+                        runApi("Refreshing history...") {
                             history = repository.history(currentAuth.devUserId)
                             notice = "History refreshed."
                         }
@@ -217,13 +221,13 @@ fun IAppreciateApp(contentResolver: ContentResolver) {
                 Screen.Blocks -> BlocksScreen(
                     blocks = blocks,
                     onRefresh = {
-                        runApi {
+                        runApi("Refreshing block list...") {
                             blocks = repository.blocks(currentAuth.devUserId)
                             notice = "Block list refreshed."
                         }
                     },
                     onUnblock = { userId ->
-                        runApi {
+                        runApi("Unblocking user...") {
                             repository.unblockUser(currentAuth.devUserId, userId)
                             blocks = repository.blocks(currentAuth.devUserId)
                             notice = "User unblocked."
@@ -240,7 +244,8 @@ private fun AuthScreen(
     notice: String,
     onRegister: (String, String, String, String) -> Unit,
     onLogin: (String, String) -> Unit,
-    onGoogleToken: (String, String, String) -> Unit
+    onGoogleToken: (String, String, String) -> Unit,
+    onMessage: (String) -> Unit
 ) {
     var registerMode by remember { mutableStateOf(true) }
     var username by remember { mutableStateOf("") }
@@ -257,11 +262,12 @@ private fun AuthScreen(
                     listOf(Paper, Mist)
                 )
             )
+            .verticalScroll(rememberScrollState())
             .padding(24.dp)
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
             Column {
                 Spacer(modifier = Modifier.height(34.dp))
@@ -284,6 +290,7 @@ private fun AuthScreen(
                         FilterButton("Register", selected = registerMode) { registerMode = true }
                         FilterButton("Login", selected = !registerMode) { registerMode = false }
                     }
+                    StatusBanner(notice)
                     if (registerMode) {
                         OutlinedTextField(username, { username = it }, label = { Text("Username") }, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(phone, { phone = it }, label = { Text("Phone number") }, modifier = Modifier.fillMaxWidth())
@@ -298,7 +305,21 @@ private fun AuthScreen(
                     )
                     Button(
                         onClick = {
-                            if (registerMode) onRegister(username, email, password, phone) else onLogin(email, password)
+                            if (registerMode) {
+                                when {
+                                    username.isBlank() -> onMessage("Username is required.")
+                                    phone.isBlank() -> onMessage("Phone number is required.")
+                                    email.isBlank() -> onMessage("Email is required.")
+                                    password.length < 8 -> onMessage("Password must be at least 8 characters.")
+                                    else -> onRegister(username.trim(), email.trim(), password, phone.trim())
+                                }
+                            } else {
+                                when {
+                                    email.isBlank() -> onMessage("Email, username, or phone is required.")
+                                    password.isBlank() -> onMessage("Password is required.")
+                                    else -> onLogin(email.trim(), password)
+                                }
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = Ember)
@@ -318,7 +339,6 @@ private fun AuthScreen(
                     ) {
                         Text("Continue with Google")
                     }
-                    Text(notice, color = Teal, fontSize = 13.sp)
                 }
             }
         }
@@ -593,6 +613,33 @@ private fun FilterButton(label: String, selected: Boolean, onClick: () -> Unit) 
 private fun EmptyState(text: String) {
     Card(colors = CardDefaults.cardColors(containerColor = Paper), shape = RoundedCornerShape(20.dp)) {
         Text(text, modifier = Modifier.padding(18.dp), color = Teal)
+    }
+}
+
+@Composable
+private fun StatusBanner(text: String) {
+    Card(colors = CardDefaults.cardColors(containerColor = Mist), shape = RoundedCornerShape(16.dp)) {
+        Text(
+            text = text,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            color = Teal,
+            fontSize = 14.sp
+        )
+    }
+}
+
+private fun readableHttpError(error: HttpException): String {
+    val body = error.response()?.errorBody()?.string().orEmpty()
+    return when {
+        body.contains("User already exists", ignoreCase = true) -> "This username, email, or phone is already registered."
+        body.contains("Invalid credentials", ignoreCase = true) -> "Invalid login details."
+        body.contains("Password should have at least 8 characters", ignoreCase = true) -> "Password must be at least 8 characters."
+        body.contains("value is not a valid email address", ignoreCase = true) -> "Enter a valid email address."
+        error.code() == 422 -> "Please check all fields and try again."
+        body.isNotBlank() -> "Request failed: $body"
+        else -> "Request failed: ${error.code()}"
     }
 }
 
