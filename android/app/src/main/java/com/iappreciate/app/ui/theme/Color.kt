@@ -9,4 +9,6 @@ val Mist = Color(0xFFF7F0EA)
 val Paper = Color(0xFFFFFBF7)
 val Teal = Color(0xFF147C72)
 val Gold = Color(0xFFE3A53A)
-
+val SoftRose = Color(0xFFFFDAD3)
+val Forest = Color(0xFF0E5F58)
+val WarmGray = Color(0xFF6F5F5A)
